@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http/httputil"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/bjdgyc/anylink/base"
 	"github.com/bjdgyc/anylink/dbdata"
@@ -19,6 +21,65 @@ var (
 	profileHash = ""
 	certHash    = ""
 )
+
+func checkClientAuthorized(cr *ClientRequest) (bool, string) {
+	url := base.Cfg.ClientAuthUrl
+	// if client_auth_url is empty, use local DB-based authorization
+	if url == "" {
+		// prefer client uuid
+		if cr.DeviceId.UniqueIdGlobal != "" {
+			c, err := dbdata.GetClientDeviceByUUID(cr.DeviceId.UniqueIdGlobal)
+			if err != nil {
+				return false, "client_not_registered"
+			}
+			if c.Status == "authorized" {
+				return true, ""
+			}
+			return false, "client_not_authorized"
+		}
+		// fallback to mac
+		if cr.MacAddressList.MacAddress != "" {
+			c, err := dbdata.GetClientDeviceByMac(cr.MacAddressList.MacAddress)
+			if err != nil {
+				return false, "client_not_registered"
+			}
+			if c.Status == "authorized" {
+				return true, ""
+			}
+			return false, "client_not_authorized"
+		}
+		return false, "client_identifier_missing"
+	}
+	// prefer client UUID (unique id) but fall back to MAC
+	ident := cr.DeviceId.UniqueIdGlobal
+	key := "client_uuid"
+	if ident == "" {
+		ident = cr.MacAddressList.MacAddress
+		key = "mac"
+	}
+	if ident == "" {
+		return false, "client_identifier_missing"
+	}
+	payload := map[string]string{key: ident, "username": cr.Auth.Username}
+	b, _ := json.Marshal(payload)
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Post(strings.TrimRight(url, "/")+"/api/auth/check", "application/json", bytes.NewReader(b))
+	if err != nil {
+		base.Error("client auth check failed", err)
+		return false, "auth_check_error"
+	}
+	defer resp.Body.Close()
+	var jr map[string]interface{}
+	_ = json.NewDecoder(resp.Body).Decode(&jr)
+	if authorized, ok := jr["authorized"].(bool); ok && authorized {
+		return true, ""
+	}
+	reason := ""
+	if r, ok := jr["reason"].(string); ok {
+		reason = r
+	}
+	return false, reason
+}
 
 func LinkAuth(w http.ResponseWriter, r *http.Request) {
 	// TODO 调试信息输出
@@ -120,9 +181,20 @@ func LinkAuth(w http.ResponseWriter, r *http.Request) {
 	dbdata.UserActLogIns.Add(*ua, userAgent)
 
 	v := &dbdata.User{}
+
 	err = dbdata.One("Username", cr.Auth.Username, v)
 	if err != nil {
 		base.Info("正在使用第三方认证方式登录")
+		ok, reason := checkClientAuthorized(cr)
+		if !ok {
+			w.WriteHeader(http.StatusForbidden)
+			data := RequestData{Group: cr.GroupSelect, Groups: dbdata.GetGroupNamesNormal(), Error: "客户端未被授权"}
+			if base.Cfg.DisplayError {
+				data.Error = "client not authorized: " + reason
+			}
+			tplRequest(tpl_request, w, data)
+			return
+		}
 		CreateSession(w, r, sessionData)
 		return
 	}
@@ -146,6 +218,20 @@ func LinkAuth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		tplRequest(tpl_otp, w, data)
 		return
+	}
+
+	// 检查客户端授权（本地用户也可验证）
+	if base.Cfg.ClientAuthUrl != "" {
+		ok, reason := checkClientAuthorized(cr)
+		if !ok {
+			w.WriteHeader(http.StatusForbidden)
+			data := RequestData{Group: cr.GroupSelect, Groups: dbdata.GetGroupNamesNormal(), Error: "客户端未被授权"}
+			if base.Cfg.DisplayError {
+				data.Error = "client not authorized: " + reason
+			}
+			tplRequest(tpl_request, w, data)
+			return
+		}
 	}
 
 	CreateSession(w, r, sessionData)

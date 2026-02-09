@@ -57,6 +57,7 @@ type ServerConfig struct {
 	AdminPass         string `json:"admin_pass"`
 	AdminOtp          string `json:"admin_otp"`
 	JwtSecret         string `json:"jwt_secret"`
+	ClientAuthUrl     string `json:"client_auth_url"`
 
 	LinkMode    string `json:"link_mode"`    // tun tap macvtap ipvtap
 	Ipv4Master  string `json:"ipv4_master"`  // eth0

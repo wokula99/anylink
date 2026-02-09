@@ -85,6 +85,10 @@ func StartAdmin() {
 	r.HandleFunc("/group/del", GroupDel)
 	r.HandleFunc("/group/auth_login", GroupAuthLogin)
 
+	r.HandleFunc("/client/list", ClientList)
+	r.HandleFunc("/client/authorize", ClientAuthorize).Methods(http.MethodPost)
+	r.HandleFunc("/client/revoke", ClientRevoke).Methods(http.MethodPost)
+
 	r.HandleFunc("/statsinfo/list", StatsInfoList)
 	r.HandleFunc("/locksinfo/list", GetLocksInfo)
 	r.HandleFunc("/locksinfo/unlok", UnlockUser)
